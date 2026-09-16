@@ -91,6 +91,27 @@ class BatchQueueTests(unittest.TestCase):
         self.assertEqual(queue.clear_finished(), 1)
         self.assertEqual([item["name"] for item in queue.items], ["a.mov"])
 
+    def test_clear_all_keeps_only_the_running_item(self) -> None:
+        release = threading.Event()
+        started = threading.Event()
+
+        def runner(item, settings, progress):
+            started.set()
+            release.wait(5)
+            return {"status": "done"}
+
+        queue = BatchQueue(self.store, runner)
+        queue.add([str(self.clips)], {})
+        queue.start()
+        self.assertTrue(started.wait(5))
+        self.assertEqual(queue.clear_all(), 1)
+        self.assertEqual([item["status"] for item in queue.items], ["running"])
+        release.set()
+        self.assertTrue(_wait(lambda: queue.state == "idle"))
+        self.assertEqual([item["status"] for item in queue.items], ["done"])
+        self.assertEqual(queue.clear_all(), 1)
+        self.assertEqual(queue.items, [])
+
     def test_pause_finishes_current_item_then_stops(self) -> None:
         release = threading.Event()
         started = threading.Event()

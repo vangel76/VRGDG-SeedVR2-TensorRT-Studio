@@ -325,7 +325,7 @@ def main() -> None:
     parser.add_argument("--face-model", choices=("none", "codeformer", "gfpgan"), default="none")
     parser.add_argument("--face-strength", type=float, default=0.0, help="Blend of the restored face, 0-1")
     parser.add_argument("--face-fidelity", type=float, default=0.7, help="CodeFormer fidelity weight: 1 keeps identity, 0 hallucinates")
-    parser.add_argument("--face-detail", type=float, default=0.5, help="Fine texture kept from SeedVR2 output, 0-1")
+    parser.add_argument("--face-detail", type=float, default=0.25, help="Fine texture kept from SeedVR2 output, 0-1")
     parser.add_argument("--face-min-size", type=int, default=64, help="Ignore faces smaller than this (frame px)")
     parser.add_argument("--face-state", type=Path, help="JSON file carrying face tracks between batches")
     parser.add_argument("--face-weights", type=Path, default=ROOT / "models" / "faces")

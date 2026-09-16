@@ -151,6 +151,17 @@ class BatchQueue:
         self.save()
         return removed
 
+    def clear_all(self) -> int:
+        """Empty the queue: every item except the one currently rendering."""
+        with self.lock:
+            before = len(self.items)
+            self.items = [item for item in self.items if item["status"] == "running"]
+            removed = before - len(self.items)
+            if self.state == "running" and not any(item["status"] == "queued" for item in self.items):
+                self.state = "pausing"  # nothing left after the current item
+        self.save()
+        return removed
+
     def move(self, item_id: str, direction: int) -> bool:
         with self.lock:
             ids = [item["id"] for item in self.items]

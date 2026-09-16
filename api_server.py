@@ -350,7 +350,7 @@ def _render_job(job_id: str, source: Path, job_dir: Path, values: dict[str, obje
             source_for_render = source
             output = job_dir / f"{values.get('original_stem') or source.stem}-seed.mp4"
         settings = _settings(values["resolution"], values["max_resolution"], values["batch_size"], values["seed"], values["model_label"], values["color_correction"], values["attention_mode"], values["blocks_to_swap"], values["vae_tiling"], values["stop_before_vae"], values["sharpen_enabled"], values["sharpen_strength"], values["grain_enabled"], values["grain_intensity"], values["grain_saturation"], values.get("microtexture_enabled", False), values.get("microtexture_strength", .60), values.get("skin_finishing_enabled", False), values.get("skin_evenness", .25), values.get("skin_smoothing", .20), values.get("skin_redness", .15), values.get("skin_shine", .15), values.get("blemish_mode", "off"), values.get("preserve_marks", True), values.get("seam_mode", "match"), values.get("seam_frames", 2), values.get("decoder_mode", "optimized_fast"), info.fps)
-        settings = replace(settings, face_model=str(values.get("face_model", "none")), face_strength=float(values.get("face_strength", .5)), face_fidelity=float(values.get("face_fidelity", .7)), face_detail=float(values.get("face_detail", .5)), face_min_size=int(values.get("face_min_size", 64)), rtx_quality=str(values.get("rtx_quality", "ULTRA")).upper())
+        settings = replace(settings, face_model=str(values.get("face_model", "none")), face_strength=float(values.get("face_strength", .8)), face_fidelity=float(values.get("face_fidelity", .7)), face_detail=float(values.get("face_detail", .25)), face_min_size=int(values.get("face_min_size", 64)), rtx_quality=str(values.get("rtx_quality", "ULTRA")).upper())
         (job_dir / "job-manifest.json").write_text(json.dumps({
             "version": 1, "job_id": job_id, "job_type": job_type,
             "backend": str(values["backend_name"]), "source": str(source_for_render),
@@ -469,7 +469,7 @@ async def create_job(
     seam_mode: str = Form("match"), seam_frames: int = Form(2),
     chunked_render: str = Form("false"), chunk_seconds: float = Form(0), decoder_mode: str = Form("optimized_fast"), source_fps: float = Form(0),
     half_source: str = Form("false"), source_scale: float = Form(1),
-    face_model: str = Form("none"), face_strength: float = Form(.5), face_fidelity: float = Form(.7), face_detail: float = Form(.5), face_min_size: int = Form(64),
+    face_model: str = Form("none"), face_strength: float = Form(.8), face_fidelity: float = Form(.7), face_detail: float = Form(.25), face_min_size: int = Form(64),
     rtx_quality: str = Form("ULTRA"),
 ) -> dict[str, str]:
     form = dict(locals())
@@ -492,7 +492,7 @@ RENDER_DEFAULTS: dict[str, object] = {
     "skin_finishing_enabled": False, "skin_evenness": 0.25, "skin_smoothing": 0.20, "skin_redness": 0.15, "skin_shine": 0.15,
     "blemish_mode": "off", "preserve_marks": True, "seam_mode": "match", "seam_frames": 2,
     "chunked_render": False, "chunk_seconds": 0.0, "decoder_mode": "optimized_fast", "source_fps": 0.0, "half_source": False, "source_scale": 1.0,
-    "face_model": "none", "face_strength": 0.5, "face_fidelity": 0.7, "face_detail": 0.5, "face_min_size": 64, "rtx_quality": "ULTRA",
+    "face_model": "none", "face_strength": 0.8, "face_fidelity": 0.7, "face_detail": 0.25, "face_min_size": 64, "rtx_quality": "ULTRA",
 }
 RENDER_BOOL_FIELDS = ("vae_tiling", "stop_before_vae", "sharpen_enabled", "grain_enabled", "microtexture_enabled", "skin_finishing_enabled", "preserve_marks", "half_source", "chunked_render")
 RENDER_INT_FIELDS = ("resolution", "max_resolution", "batch_size", "seed", "blocks_to_swap", "seam_frames", "face_min_size")
@@ -633,6 +633,11 @@ def batch_move(item_id: str, direction: int = Form(...)) -> dict[str, object]:
     return BATCH.snapshot()
 
 
+@app.post("/api/batch/clear")
+def batch_clear_all() -> dict[str, object]:
+    return {"removed": BATCH.clear_all(), **BATCH.snapshot()}
+
+
 @app.post("/api/batch/clear-finished")
 def batch_clear_finished() -> dict[str, object]:
     return {"removed": BATCH.clear_finished(), **BATCH.snapshot()}
@@ -665,7 +670,7 @@ def create_reprocess_job(
     skin_finishing_enabled: str = Form("false"), skin_evenness: float = Form(.25), skin_smoothing: float = Form(.20),
     skin_redness: float = Form(.15), skin_shine: float = Form(.15), blemish_mode: str = Form("off"), preserve_marks: str = Form("true"),
     seam_mode: str = Form("match"), seam_frames: int = Form(2), color_correction: str = Form("none"),
-    face_model: str = Form("none"), face_strength: float = Form(.5), face_fidelity: float = Form(.7), face_detail: float = Form(.5), face_min_size: int = Form(64),
+    face_model: str = Form("none"), face_strength: float = Form(.8), face_fidelity: float = Form(.7), face_detail: float = Form(.25), face_min_size: int = Form(64),
 ) -> dict[str, str]:
     relative = output_path.removeprefix("/media/").lstrip("/\\")
     source_output = (OUTPUTS / relative).resolve()

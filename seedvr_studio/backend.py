@@ -68,9 +68,9 @@ class RenderSettings:
     decoder_mode: str = "stable"
     source_fps: float = 0.0
     face_model: str = "none"
-    face_strength: float = 0.5
+    face_strength: float = 0.8
     face_fidelity: float = 0.7
-    face_detail: float = 0.5
+    face_detail: float = 0.25
     face_min_size: int = 64
     rtx_quality: str = "ULTRA"
 

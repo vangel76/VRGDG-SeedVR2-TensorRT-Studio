@@ -240,6 +240,7 @@ const loadSourcePath = async (force = false) => {
   } catch (error) { setPathStatus(`Could not read ${path}: ${error.message}`, 'error'); }
 };
 $('#load-source-path').addEventListener('click', () => loadSourcePath(true));
+$('#clear-source-path').addEventListener('click', () => { sourcePathInput.value = ''; lastLoadedSourcePath = ''; setPathStatus('Paste a path, then press Load or Enter'); sourcePathInput.focus(); });
 $('#browse-source').addEventListener('click', async () => {
   const button = $('#browse-source'); button.disabled = true; setPathStatus('Choose a video in the file dialog…');
   try {
@@ -407,6 +408,7 @@ const renderBatch = (snapshot) => {
   $('#batch-start').hidden = running; $('#batch-start').disabled = !(counts.queued > 0);
   $('#batch-pause').hidden = !running || snapshot.state === 'pausing'; $('#batch-stop').hidden = !running; $('#batch-skip').hidden = !running || !snapshot.current;
   $('#batch-clear').hidden = !items.some((item) => ['done','failed','skipped','cancelled'].includes(item.status));
+  $('#batch-empty').hidden = !items.some((item) => item.status !== 'running');
   batchList.innerHTML = '';
   items.forEach((item) => {
     const row = document.createElement('div'); row.className = `batch-item ${item.status}`; row.title = item.path;
@@ -453,6 +455,7 @@ $('#batch-start').addEventListener('click', async () => { try { renderBatch(awai
 $('#batch-pause').addEventListener('click', async () => { try { renderBatch(await batchCall('/api/batch/pause')); setBatchStatus('Finishing the current video, then pausing'); } catch (error) { setBatchStatus(error.message, 'error'); } });
 $('#batch-stop').addEventListener('click', async () => { try { renderBatch(await batchCall('/api/batch/stop')); setBatchStatus('Batch stopped'); } catch (error) { setBatchStatus(error.message, 'error'); } });
 $('#batch-skip').addEventListener('click', async () => { try { renderBatch(await batchCall('/api/batch/skip-current')); setBatchStatus('Skipping current video'); } catch (error) { setBatchStatus(error.message, 'error'); } });
+$('#batch-empty').addEventListener('click', async () => { const waiting = (batchSnapshot?.items || []).filter((item) => item.status !== 'running').length; if (!window.confirm(`Empty the batch queue? ${waiting} item${waiting === 1 ? '' : 's'} will be removed. A running render finishes.`)) return; try { renderBatch(await batchCall('/api/batch/clear')); setBatchStatus('Queue emptied'); } catch (error) { setBatchStatus(error.message, 'error'); } });
 $('#batch-clear').addEventListener('click', async () => { try { renderBatch(await batchCall('/api/batch/clear-finished')); setBatchStatus(''); } catch (error) { setBatchStatus(error.message, 'error'); } });
 refreshBatch();
 
