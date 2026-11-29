@@ -232,26 +232,29 @@ def apply_skin_microtexture(video: torch.Tensor, strength: float) -> torch.Tenso
     return video
 
 
-def process_batch(args: argparse.Namespace, input_path: Path, output_path: Path, frame_start: int, cache: dict) -> None:
-    """Post-process one decoded batch. `cache` keeps GPU models (face restorer, tracker) alive across batches."""
-    payload = torch.load(input_path, map_location="cpu", weights_only=False)
-    if isinstance(payload, dict) and "video" in payload:
-        video = payload["video"]
-    else:
-        video = payload
-        payload = {"video": video}
-    video = video.to(device="cuda", dtype=torch.float32, non_blocking=True)
-    # Decoder output is [-1, 1], while the effects operate in [0, 1].
-    x = ((video.clamp(-1, 1) + 1.0) * 0.5)
+def has_effects(args: argparse.Namespace) -> bool:
+    return (args.color_correction != "none" or (args.face_model != "none" and args.face_strength > 0) or args.sharpen_strength > 0
+            or args.grain_intensity > 0 or args.microtexture_strength > 0 or args.skin_evenness > 0 or args.skin_smoothing > 0
+            or args.skin_redness > 0 or args.skin_shine > 0 or args.blemish_mode != "off")
+
+
+def apply_effects(args: argparse.Namespace, x: torch.Tensor, frame_start: int, cache: dict, real_frames: int,
+                  reference: torch.Tensor | None = None) -> torch.Tensor:
+    """Run every enabled effect on `x` (1, 3, T, H, W) in [0, 1] on the GPU; returns the result in [0, 1].
+
+    `cache` keeps GPU models (face restorer, tracker) alive across batches. `reference` (T, 3, H, W) in [-1, 1]
+    replaces the ffmpeg source read for color correction when the caller already holds the source frames.
+    """
     if args.color_correction != "none":
-        if not args.source or not args.source.is_file():
-            raise SystemExit("--color-correction needs --source pointing at the video SeedVR2 rendered")
         true_h = args.target_height or x.shape[3]
         true_w = args.target_width or x.shape[4]
-        reference = load_reference_frames(args.source, args.source_fps or 24.0, frame_start, x.shape[2], true_w, true_h, x.device)
+        if reference is None:
+            if not args.source or not args.source.is_file():
+                raise SystemExit("--color-correction needs --source pointing at the video SeedVR2 rendered")
+            reference = load_reference_frames(args.source, args.source_fps or 24.0, frame_start, x.shape[2], true_w, true_h, x.device)
         x = apply_color_correction(x, args.color_correction, reference, true_h, true_w)
         del reference
-        print(f"Color correction ({args.color_correction}) applied from {args.source.name} frames {frame_start}-{frame_start + x.shape[2] - 1}")
+        print(f"Color correction ({args.color_correction}) applied to frames {frame_start}-{frame_start + x.shape[2] - 1}")
     if args.face_model != "none" and args.face_strength > 0:
         from face_restore import FaceRestorer, FaceTracker, load_state, restore_frames, save_state
         restorer = cache.get("restorer")
@@ -260,7 +263,6 @@ def process_batch(args: argparse.Namespace, input_path: Path, output_path: Path,
         tracker = cache.get("tracker")
         if tracker is None:
             tracker = cache["tracker"] = FaceTracker.from_state(load_state(args.face_state) if frame_start > 0 else None)
-        real_frames = int(payload.get("original_frames") or x.shape[2]) if isinstance(payload, dict) else x.shape[2]
         frames = x[0, :, :real_frames].permute(1, 0, 2, 3)  # (T, 3, H, W), a view into x
         _, faces = restore_frames(frames, restorer, tracker, strength=args.face_strength, keep_detail=args.face_detail,
                                   min_face=args.face_min_size, true_height=args.target_height or x.shape[3], true_width=args.target_width or x.shape[4])
@@ -295,12 +297,28 @@ def process_batch(args: argparse.Namespace, input_path: Path, output_path: Path,
             gray = colored[:, 1:2].repeat(1, 3, 1, 1)
             frames.append(saturation * colored + (1.0 - saturation) * gray)
         x = (x + torch.stack(frames, dim=2) * intensity).clamp(0, 1)
+    return x
+
+
+def process_batch(args: argparse.Namespace, input_path: Path, output_path: Path, frame_start: int, cache: dict) -> None:
+    """Post-process one decoded batch file into `output_path`."""
+    payload = torch.load(input_path, map_location="cpu", weights_only=False)
+    if isinstance(payload, dict) and "video" in payload:
+        video = payload["video"]
+    else:
+        video = payload
+        payload = {"video": video}
+    video = video.to(device="cuda", dtype=torch.float32, non_blocking=True)
+    # Decoder output is [-1, 1], while the effects operate in [0, 1].
+    x = ((video.clamp(-1, 1) + 1.0) * 0.5)
+    real_frames = int(payload.get("original_frames") or x.shape[2])
+    x = apply_effects(args, x, frame_start, cache, real_frames)
     payload["video"] = (x * 2.0 - 1.0).to(dtype=torch.float16).cpu()
     output_path.parent.mkdir(parents=True, exist_ok=True)
     torch.save(payload, output_path)
     print(f"Saved: {output_path}")
 
-def main() -> None:
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser()
     parser.add_argument("input", type=Path, nargs="?")
     parser.add_argument("--output", type=Path)
@@ -329,7 +347,11 @@ def main() -> None:
     parser.add_argument("--face-min-size", type=int, default=64, help="Ignore faces smaller than this (frame px)")
     parser.add_argument("--face-state", type=Path, help="JSON file carrying face tracks between batches")
     parser.add_argument("--face-weights", type=Path, default=ROOT / "models" / "faces")
-    args = parser.parse_args()
+    return parser
+
+
+def main() -> None:
+    args = build_parser().parse_args()
 
     if args.jobs:
         jobs = json.loads(Path(args.jobs).read_text(encoding="utf-8"))

@@ -120,16 +120,27 @@ def rtx_status() -> tuple[bool, str]:
     return True, "RTX Video Super Resolution ready (NVIDIA Video Effects SDK)."
 
 
+RTX_WIDTH_ALIGN = 8  # NVIDIA VSR shears rows when the output width is not a multiple of 8
+
+
+def rtx_output_size(source: Path, resolution: int, max_resolution: int) -> tuple[int, int]:
+    """SeedVR2 target size with the width rounded up to the VSR alignment (no resize back)."""
+    from .tensorrt_pipeline import _unpadded_output_size
+
+    width, height = _unpadded_output_size(source, resolution, max_resolution)
+    return -(-width // RTX_WIDTH_ALIGN) * RTX_WIDTH_ALIGN, height
+
+
 def render_rtx_vsr(source: Path, output: Path, settings: RenderSettings, progress_callback: ProgressCallback | None) -> Path:
-    """Upscale with NVIDIA RTX VSR; reuse the Studio post stage when any post effect is enabled."""
-    from .tensorrt_pipeline import _unpadded_output_size, postprocess_and_assemble
+    """Upscale with NVIDIA RTX VSR in one child process; post effects run inside it per batch when enabled."""
+    from .tensorrt_pipeline import postprocess_effect_args
 
     available, reason = rtx_status()
     if not available:
         raise MediaError(reason)
     info = probe(source)
     fps = resolve_frame_rate(settings.source_fps, info.fps)
-    target_width, target_height = _unpadded_output_size(source, settings.resolution, settings.max_resolution)
+    target_width, target_height = rtx_output_size(source, settings.resolution, settings.max_resolution)
     quality = settings.rtx_quality if settings.rtx_quality in RTX_QUALITIES else "ULTRA"
     face_active = settings.face_model in {"codeformer", "gfpgan"} and float(settings.face_strength) > 0
     wants_post = (settings.sharpen_enabled or settings.grain_enabled or settings.microtexture_enabled or settings.skin_finishing_enabled
@@ -141,14 +152,19 @@ def render_rtx_vsr(source: Path, output: Path, settings: RenderSettings, progres
     command = [str(VENV_PYTHON), "-u", str(RTX_VSR_RUNNER), str(source), "--width", str(target_width), "--height", str(target_height),
                "--src-width", str(info.width), "--src-height", str(info.height), "--fps", f"{fps:.9g}", "--quality", quality,
                "--frames", str(int(info.frames or 0)), "--batch-frames", str(settings.batch_size if settings.batch_size in (5, 21) else 21)]
-    command += ["--batches-dir", str(decoded_dir)] if wants_post else ["--output", str(output)]
+    command += ["--output", str(output)]
+    if wants_post:  # one process: VSR, post effects and encoding; raw batches are kept for post-only reprocess
+        face_state = decoded_dir / "face-track-state.json"
+        face_state.unlink(missing_ok=True)
+        command += ["--batches-dir", str(decoded_dir), "--post",
+                    *postprocess_effect_args(settings, source, fps, target_width, target_height, face_state)]
     if progress_callback:
         progress_callback(0.02, f"RTX Video Super Resolution ({quality}) {info.width}x{info.height} -> {target_width}x{target_height}")
     process = subprocess.Popen(command, cwd=ROOT, env=child_env, text=True, encoding="utf-8", errors="replace",
                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=1, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     tail: deque[str] = deque(maxlen=60)
     assert process.stdout is not None
-    span = 0.85 if wants_post else 0.97
+    span = 0.97
     for raw_line in process.stdout:
         line = raw_line.rstrip()
         tail.append(line)
@@ -159,18 +175,11 @@ def render_rtx_vsr(source: Path, output: Path, settings: RenderSettings, progres
             progress_callback(0.02 + span * done / total, f"RTX upscaling frame {done} of {total}")
     if process.wait():
         raise MediaError("RTX Video Super Resolution failed:\n" + "\n".join(tail))
-    if not wants_post:
-        if not output.exists():
-            raise MediaError("RTX Video Super Resolution finished but wrote no output file")
-        if progress_callback:
-            progress_callback(1.0, "RTX Video Super Resolution complete")
-        return output
-    decoded_files = sorted(decoded_dir.glob("decoded_*.pt"))
-    if not decoded_files:
-        raise MediaError("RTX Video Super Resolution wrote no frame batches")
-    # RTX frames are continuous across batches: no seam treatment needed.
-    return postprocess_and_assemble(output, source, decoded_files, settings, child_env, progress_callback, seam_mode="off",
-                                    done_message="RTX Video Super Resolution complete", progress_base=0.87, progress_span=0.10)
+    if not output.exists():
+        raise MediaError("RTX Video Super Resolution finished but wrote no output file")
+    if progress_callback:
+        progress_callback(1.0, "RTX Video Super Resolution complete")
+    return output
 
 
 def _progress_from_log(line: str) -> tuple[float, str] | None:
@@ -346,9 +355,11 @@ def reprocess_tensorrt(
         raise MediaError("This result has no saved raw TensorRT decoded batches to reprocess.")
     seam_mode = seam_mode if seam_mode in {"off", "noise", "match", "blend"} else "off"
     seam_frames = max(1, min(12, int(seam_frames)))
+    is_rtx = False
     try:  # RTX VSR batches are continuous frames: seam treatment would only alter boundary frames
         if str(json.loads((job_dir / "job-manifest.json").read_text(encoding="utf-8")).get("backend", "")).startswith("RTX"):
             seam_mode = "off"
+            is_rtx = True
     except (OSError, ValueError):
         pass
     child_env = os.environ.copy()
@@ -368,6 +379,12 @@ def reprocess_tensorrt(
             target_width, target_height = _unpadded_output_size(source, int(manifest_settings["resolution"]), int(manifest_settings["max_resolution"]))
         except (OSError, ValueError, KeyError, TypeError, MediaError):
             target_width = target_height = 0
+    if is_rtx:  # RTX frames carry no padding: keep their full (width-aligned) size
+        import torch
+        first = torch.load(decoded_files[0], map_location="cpu", weights_only=False, mmap=True)
+        first_video = first["video"] if isinstance(first, dict) and "video" in first else first
+        target_height, target_width = int(first_video.shape[-2]), int(first_video.shape[-1])
+        del first, first_video
     face_model = face_model if face_model in {"none", "codeformer", "gfpgan"} else "none"
     face_active = face_model != "none" and float(face_strength) > 0
     face_state = reprocess_dir / "face-track-state.json"
@@ -413,6 +430,8 @@ def reprocess_tensorrt(
     command = [str(VENV_PYTHON), str(TRT_ASSEMBLER), *map(str, selected_files),
                "--output", str(output), "--audio", str(source), "--fps", str(resolve_frame_rate(probe(source).fps)),
                "--seam-mode", seam_mode, "--seam-frames", str(seam_frames)]
+    if is_rtx:
+        command += ["--target-width", str(target_width), "--target-height", str(target_height)]
     result = subprocess.run(command, cwd=ROOT, env=child_env, text=True,
                             encoding="utf-8", errors="replace", capture_output=True)
     _safe_print(result.stdout, end="")

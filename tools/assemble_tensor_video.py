@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import argparse
+import queue
 import subprocess
+import threading
 from pathlib import Path
 
 import cv2
@@ -115,6 +117,28 @@ def crop_decoder_padding(frames, reference: Path | None, target_width: int = 0, 
     return frames, (target_width, target_height)
 
 
+def to_uint8_frames(tensor: torch.Tensor) -> "numpy.ndarray":
+    """(1, C, T, H, W) in [-1, 1] -> (T, H, W, C) uint8; on the GPU when one is free (CPU float math is the slow part)."""
+    video = tensor[0]
+    if torch.cuda.is_available():
+        video = video.to("cuda", non_blocking=True)
+    frames = ((video.float().clamp(-1, 1) + 1) * 127.5).to(torch.uint8).permute(1, 2, 3, 0).contiguous()
+    return frames.cpu().numpy()
+
+
+def iter_batches(args: argparse.Namespace):
+    """Yield trimmed, seam-smoothed batches one at a time so conversion overlaps with encoding."""
+    previous = None
+    for path in args.inputs:
+        tensor, keep = load_video_tensor(path)
+        if keep is not None:
+            tensor = tensor[:, :, :keep]
+        if previous is not None:
+            tensor = smooth_boundary(previous, tensor, args.seam_mode, args.seam_frames)
+        previous = tensor
+        yield tensor
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("inputs", type=Path, nargs="+")
@@ -126,45 +150,67 @@ def main() -> None:
     parser.add_argument("--target-width", type=int, default=0)
     parser.add_argument("--target-height", type=int, default=0)
     args = parser.parse_args()
-    tensors = []
-    for path in args.inputs:
-        tensor, keep = load_video_tensor(path)
-        if keep is not None:
-            tensor = tensor[:, :, :keep]
-        if tensors:
-            tensor = smooth_boundary(tensors[-1], tensor, args.seam_mode, args.seam_frames)
-        tensors.append(tensor)
-    if not tensors:
+    if not args.inputs:
         raise ValueError("At least one decoded tensor is required")
-    frames = torch.cat(tensors, dim=2)[0].permute(1, 2, 3, 0)
-    frames = ((frames.float().clamp(-1, 1) + 1) * 127.5).byte().numpy()
-    frames, output_size = crop_decoder_padding(
-        frames, args.audio, args.target_width, args.target_height
-    )
     temp = args.output.with_name(args.output.stem + "_noaudio.mp4")
-    width, height = output_size
-    # OpenCV chooses a backend-specific bitrate. A fixed CRF keeps restored
-    # detail high while preventing unexpectedly oversized output files.
-    encode_command = [
-        "ffmpeg", "-y", "-loglevel", "error",
-        "-f", "rawvideo", "-pix_fmt", "rgb24",
-        "-s:v", f"{width}x{height}", "-r", f"{args.fps:.9g}", "-i", "pipe:0",
-        "-an", "-c:v", "libx264", "-preset", "medium", "-crf", "18",
-        "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(temp),
-    ]
-    encoder = subprocess.Popen(encode_command, stdin=subprocess.PIPE)
+    encoder = None
+    encode_command: list[str] = []
+    crop_height = crop_width = 0
+    output_size = (0, 0)
+    frame_total = 0
     write_error = None
+    # The encoder is fed from a writer thread: while x264 compresses one batch, the next one loads and converts.
+    pending: queue.Queue = queue.Queue(maxsize=2)
+
+    def writer() -> None:
+        nonlocal write_error
+        while True:
+            frames = pending.get()
+            if frames is None:
+                return
+            if write_error is not None:
+                continue
+            try:
+                for frame in frames:
+                    if (frame.shape[1], frame.shape[0]) != output_size:
+                        frame = cv2.resize(frame, output_size, interpolation=cv2.INTER_LINEAR)
+                    encoder.stdin.write(frame.tobytes())
+            except (BrokenPipeError, OSError) as exc:
+                write_error = exc
+
+    thread = None
     try:
-        assert encoder.stdin is not None
-        for frame in frames:
-            if (frame.shape[1], frame.shape[0]) != output_size:
-                frame = cv2.resize(frame, output_size, interpolation=cv2.INTER_LINEAR)
-            encoder.stdin.write(frame.tobytes())
-    except BrokenPipeError as exc:
-        write_error = exc
+        for tensor in iter_batches(args):
+            frames = to_uint8_frames(tensor)
+            if encoder is None:
+                # Geometry comes from the first batch; every batch shares the decoder canvas.
+                frames, output_size = crop_decoder_padding(frames, args.audio, args.target_width, args.target_height)
+                crop_height, crop_width = frames.shape[1:3]
+                width, height = output_size
+                # OpenCV chooses a backend-specific bitrate. A fixed CRF keeps restored
+                # detail high while preventing unexpectedly oversized output files.
+                encode_command = [
+                    "ffmpeg", "-y", "-loglevel", "error",
+                    "-f", "rawvideo", "-pix_fmt", "rgb24",
+                    "-s:v", f"{width}x{height}", "-r", f"{args.fps:.9g}", "-i", "pipe:0",
+                    "-an", "-c:v", "libx264", "-preset", "medium", "-crf", "18",
+                    "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(temp),
+                ]
+                encoder = subprocess.Popen(encode_command, stdin=subprocess.PIPE)
+                thread = threading.Thread(target=writer, daemon=True)
+                thread.start()
+            else:
+                frames = frames[:, :crop_height, :crop_width]
+            frame_total += frames.shape[0]
+            pending.put(frames)
     finally:
-        if encoder.stdin is not None:
+        if thread is not None:
+            pending.put(None)
+            thread.join()
+        if encoder is not None and encoder.stdin is not None:
             encoder.stdin.close()
+    if encoder is None:
+        raise ValueError("At least one decoded tensor is required")
     return_code = encoder.wait()
     if return_code:
         temp.unlink(missing_ok=True)
@@ -173,14 +219,14 @@ def main() -> None:
         temp.unlink(missing_ok=True)
         raise write_error
     if args.audio:
-        video_duration = frames.shape[0] / max(args.fps, 1e-6)
+        video_duration = frame_total / max(args.fps, 1e-6)
         subprocess.run(["ffmpeg", "-y", "-i", str(temp), "-i", str(args.audio),
                         "-map", "0:v:0", "-map", "1:a:0?", "-c:v", "copy",
                         "-c:a", "aac", "-t", f"{video_duration:.9f}", str(args.output)], check=True)
         temp.unlink(missing_ok=True)
     else:
         temp.replace(args.output)
-    print(f"Frames: {frames.shape[0]}")
+    print(f"Frames: {frame_total}")
     print(f"Output: {output_size[0]}x{output_size[1]} @ {args.fps:g}fps")
     print(f"Saved: {args.output}")
 

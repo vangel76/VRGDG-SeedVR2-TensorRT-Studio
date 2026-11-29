@@ -189,12 +189,39 @@ def decode_postprocess_and_assemble(
                                     done_message=f"TensorRT render complete · decoder: {record['used']}")
 
 
+def postprocess_effect_args(settings: Any, source: Path, source_fps: float, target_width: int, target_height: int, face_state: Path) -> list[str]:
+    """Effect flags for tools/postprocess_tensor_video.py (also passed to the RTX runner as --post)."""
+    color_mode = str(getattr(settings, "color_correction", "none") or "none")
+    face_model = str(getattr(settings, "face_model", "none") or "none")
+    face_active = face_model in {"codeformer", "gfpgan"} and float(getattr(settings, "face_strength", 0.0)) > 0
+    common = [
+        "--seed", str(settings.seed),
+        "--color-correction", color_mode, "--source", str(source), "--source-fps", f"{source_fps:.9g}",
+        "--target-width", str(target_width), "--target-height", str(target_height),
+        "--face-model", face_model if face_active else "none", "--face-strength", str(getattr(settings, "face_strength", 0.5)),
+        "--face-fidelity", str(getattr(settings, "face_fidelity", 0.7)), "--face-detail", str(getattr(settings, "face_detail", 0.5)),
+        "--face-min-size", str(int(getattr(settings, "face_min_size", 64))), "--face-state", str(face_state),
+        "--sharpen-strength", str(settings.sharpen_strength if settings.sharpen_enabled else 0.0),
+        "--microtexture-strength", str(settings.microtexture_strength if settings.microtexture_enabled else 0.0),
+        "--skin-evenness", str(settings.skin_evenness if settings.skin_finishing_enabled else 0.0),
+        "--skin-smoothing", str(settings.skin_smoothing if settings.skin_finishing_enabled else 0.0),
+        "--skin-redness", str(settings.skin_redness if settings.skin_finishing_enabled else 0.0),
+        "--skin-shine", str(settings.skin_shine if settings.skin_finishing_enabled else 0.0),
+        "--blemish-mode", settings.blemish_mode if settings.skin_finishing_enabled else "off",
+        "--grain-intensity", str(settings.grain_intensity if settings.grain_enabled else 0.0),
+        "--grain-saturation", str(settings.grain_saturation),
+    ]
+    if settings.skin_finishing_enabled and settings.preserve_marks:
+        common.append("--preserve-marks")
+    return common
+
+
 def postprocess_and_assemble(
     output: Path, source: Path, decoded_files: list[Path], settings: Any, child_env: dict[str, str],
     progress_callback: ProgressCallback | None, *, seam_mode: str | None = None, done_message: str = "Render complete",
     progress_base: float = 0.90, progress_span: float = 0.06,
 ) -> Path:
-    """Run the optional post stage on decoded batches, then assemble the MP4 (shared by TensorRT and RTX VSR)."""
+    """Run the optional post stage on decoded batches, then assemble the MP4 (TensorRT path)."""
     decoded_dir = output.parent / "tensorrt_decoded"
     decoded_dir.mkdir(parents=True, exist_ok=True)
     selected_files: list[Path] = []
@@ -207,25 +234,7 @@ def postprocess_and_assemble(
     target_width, target_height = _unpadded_output_size(source, settings.resolution, settings.max_resolution)
     wants_post = settings.sharpen_enabled or settings.grain_enabled or settings.microtexture_enabled or settings.skin_finishing_enabled or color_mode != "none" or face_active
     if wants_post:
-        common = [
-            "--seed", str(settings.seed),
-            "--color-correction", color_mode, "--source", str(source), "--source-fps", f"{source_fps:.9g}",
-            "--target-width", str(target_width), "--target-height", str(target_height),
-            "--face-model", face_model if face_active else "none", "--face-strength", str(getattr(settings, "face_strength", 0.5)),
-            "--face-fidelity", str(getattr(settings, "face_fidelity", 0.7)), "--face-detail", str(getattr(settings, "face_detail", 0.5)),
-            "--face-min-size", str(int(getattr(settings, "face_min_size", 64))), "--face-state", str(face_state),
-            "--sharpen-strength", str(settings.sharpen_strength if settings.sharpen_enabled else 0.0),
-            "--microtexture-strength", str(settings.microtexture_strength if settings.microtexture_enabled else 0.0),
-            "--skin-evenness", str(settings.skin_evenness if settings.skin_finishing_enabled else 0.0),
-            "--skin-smoothing", str(settings.skin_smoothing if settings.skin_finishing_enabled else 0.0),
-            "--skin-redness", str(settings.skin_redness if settings.skin_finishing_enabled else 0.0),
-            "--skin-shine", str(settings.skin_shine if settings.skin_finishing_enabled else 0.0),
-            "--blemish-mode", settings.blemish_mode if settings.skin_finishing_enabled else "off",
-            "--grain-intensity", str(settings.grain_intensity if settings.grain_enabled else 0.0),
-            "--grain-saturation", str(settings.grain_saturation),
-        ]
-        if settings.skin_finishing_enabled and settings.preserve_marks:
-            common.append("--preserve-marks")
+        common = postprocess_effect_args(settings, source, source_fps, target_width, target_height, face_state)
         jobs = [{"input": str(decoded), "output": str(decoded_dir / f"processed_{index:03d}.pt"), "frame_start": (index - 1) * settings.batch_size}
                 for index, decoded in enumerate(decoded_files, start=1)]
         run_postprocess_jobs(jobs, common, decoded_dir / "postprocess-jobs.json", child_env, progress_callback,
