@@ -127,7 +127,14 @@ def config() -> dict[str, object]:
 def outputs() -> list[dict[str, object]]:
     result: list[dict[str, object]] = []
     fps_by_directory: dict[Path, float] = {}
-    for path in sorted(OUTPUTS.rglob("*.mp4"), key=lambda item: item.stat().st_mtime, reverse=True):
+    # Workspace cleanup can delete job folders while this runs: stat once and skip files that vanished.
+    entries: list[tuple[Path, os.stat_result]] = []
+    for path in OUTPUTS.rglob("*.mp4"):
+        try:
+            entries.append((path, path.stat()))
+        except OSError:
+            continue
+    for path, stat in sorted(entries, key=lambda item: item[1].st_mtime, reverse=True):
         relative = path.relative_to(OUTPUTS).as_posix()
         if path.parent not in fps_by_directory:
             source_candidates = sorted(candidate for candidate in path.parent.glob("source.*") if candidate.is_file())
@@ -139,8 +146,8 @@ def outputs() -> list[dict[str, object]]:
             "name": path.name,
             "path": relative,
             "url": f"/media/{relative}",
-            "bytes": path.stat().st_size,
-            "modified": path.stat().st_mtime,
+            "bytes": stat.st_size,
+            "modified": stat.st_mtime,
             "fps": fps_by_directory[path.parent],
             "reprocessable": any((path.parent / "tensorrt_decoded").glob("decoded_*.pt")),
         })
