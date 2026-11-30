@@ -27,7 +27,7 @@ TRT_ENGINE_5F = TRT_ARTIFACTS / "vae_decoder_tile_512_5f.rtxplan"
 # Optional 512 px / 21-frame decoder: ~5x fewer tiles than the 256 px engine (faster, fewer seams) but its
 # execution context needs ~12 GB VRAM. Used by the optimized decoder; failures fall back to the 256 px engine.
 TRT_ENGINE_21F_LARGE = TRT_ARTIFACTS / "vae_decoder_tile_512_21f.rtxplan"
-# FP8 build of the same 512 px decoder (tools/quantize_vae_decoder_fp8.py): ~30% faster again, ~49 dB vs FP16.
+# FP8 build of the same 512 px decoder (tools/quantize_vae_fp8.py): ~30% faster again, ~49 dB vs FP16.
 TRT_ENGINE_21F_FP8 = TRT_ARTIFACTS / "vae_decoder_tile_512_21f_fp8.rtxplan"
 ProgressCallback = Callable[[float, str], None]
 

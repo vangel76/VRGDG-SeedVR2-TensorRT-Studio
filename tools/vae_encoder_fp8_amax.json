@@ -1,0 +1,31 @@
+{
+ "comment": "Per-Conv input amax of the SeedVR2 VAE encoder (21-frame 512 px tiles of real frames in [-1,1], max calibration) x4 headroom. conv_in/conv_out stay FP16.",
+ "headroom": 4.0,
+ "activation_amax": {
+  "encoder.down_blocks.0.resnets.0.conv1": 77.9375,
+  "encoder.down_blocks.0.resnets.0.conv2": 150.625,
+  "encoder.down_blocks.0.resnets.1.conv1": 100.1875,
+  "encoder.down_blocks.0.resnets.1.conv2": 121.125,
+  "encoder.down_blocks.0.downsamplers.0.conv": 109.0,
+  "encoder.down_blocks.1.resnets.0.conv1": 101.75,
+  "encoder.down_blocks.1.resnets.0.conv2": 117.5,
+  "encoder.down_blocks.1.resnets.0.conv_shortcut": 93.125,
+  "encoder.down_blocks.1.resnets.1.conv1": 121.4375,
+  "encoder.down_blocks.1.resnets.1.conv2": 110.6875,
+  "encoder.down_blocks.1.downsamplers.0.conv": 151.0,
+  "encoder.down_blocks.2.resnets.0.conv1": 74.3125,
+  "encoder.down_blocks.2.resnets.0.conv2": 62.5625,
+  "encoder.down_blocks.2.resnets.0.conv_shortcut": 352.25,
+  "encoder.down_blocks.2.resnets.1.conv1": 45.5312,
+  "encoder.down_blocks.2.resnets.1.conv2": 132.5,
+  "encoder.down_blocks.2.downsamplers.0.conv": 418.75,
+  "encoder.down_blocks.3.resnets.0.conv1": 109.75,
+  "encoder.down_blocks.3.resnets.0.conv2": 124.5625,
+  "encoder.down_blocks.3.resnets.1.conv1": 272.25,
+  "encoder.down_blocks.3.resnets.1.conv2": 291.75,
+  "encoder.mid_block.resnets.0.conv1": 338.75,
+  "encoder.mid_block.resnets.0.conv2": 276.75,
+  "encoder.mid_block.resnets.1.conv1": 421.25,
+  "encoder.mid_block.resnets.1.conv2": 463.25
+ }
+}

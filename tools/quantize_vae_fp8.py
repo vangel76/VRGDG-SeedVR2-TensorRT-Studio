@@ -1,12 +1,14 @@
-"""Insert FP8 (E4M3) Q/DQ nodes into an exported SeedVR2 VAE decoder ONNX graph.
+"""Insert FP8 (E4M3) Q/DQ nodes into an exported SeedVR2 VAE decoder or encoder ONNX graph.
 
-TensorRT then runs those convolutions on FP8 tensor cores (RTX 40/50 series), about 30% faster decoding with
-~49 dB PSNR against the FP16 engine. Activations use one scale per tensor from the calibrated table in
-`vae_decoder_fp8_amax.json` (already including 4x headroom); weights use one scale per output channel,
-computed from the ONNX initializers. Convs missing from the table (conv_in, conv_out) stay FP16.
+TensorRT then runs those convolutions on FP8 tensor cores (RTX 40/50 series), about 30% faster than the FP16
+engine (decoder ~49 dB PSNR vs FP16; encoder round trip 37.1 vs 37.3 dB). Activations use one scale per tensor
+from a calibrated table (`vae_decoder_fp8_amax.json` / `vae_encoder_fp8_amax.json`, already including 4x
+headroom); weights use one scale per output channel, computed from the ONNX initializers. Convs missing from
+the table (conv_in, conv_out) stay FP16.
 
 ModelOpt's ONNX PTQ would calibrate through ONNX Runtime, which keeps every intermediate tensor of the 512 px
-graph and runs out of VRAM, so the table was measured with PyTorch forward hooks on real latent tiles instead.
+graph and runs out of VRAM, so the tables were measured with PyTorch forward hooks on real data instead
+(decoder: latent tiles; encoder: 21-frame 512 px tiles of upscaled frames in [-1, 1]).
 """
 
 from __future__ import annotations
@@ -69,7 +71,7 @@ def quantize(source: Path, output: Path, table: Path) -> int:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("onnx", type=Path, help="FP16 decoder ONNX from export_vae_decoder.py")
+    parser.add_argument("onnx", type=Path, help="FP16 ONNX from export_vae_decoder.py / export_vae_encoder.py")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--table", type=Path, default=DEFAULT_TABLE)
     args = parser.parse_args()
