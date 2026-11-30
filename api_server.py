@@ -10,12 +10,15 @@ from pathlib import Path
 from threading import Lock, Thread
 from uuid import uuid4
 import json
+import logging
 import os
 import signal
 import shutil
 import subprocess
 import time
 import traceback
+
+import psutil
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
@@ -33,6 +36,24 @@ from seedvr_studio.updater import UpdateError, check_for_updates, launch_updater
 ROOT = Path(__file__).resolve().parent
 WEB = ROOT / "web"
 OUTPUTS = ROOT / "outputs"
+
+class _QuietPollingFilter(logging.Filter):
+    """Hide successful GET lines (job polling, thumbnails, media streaming) so render output stays readable.
+
+    uvicorn's access record args are (client, method, path, http_version, status); POSTs and errors still log.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args
+        if isinstance(args, tuple) and len(args) >= 5 and args[1] == "GET":
+            try:
+                return int(args[4]) >= 400
+            except (TypeError, ValueError):
+                return True
+        return True
+
+
+logging.getLogger("uvicorn.access").addFilter(_QuietPollingFilter())
 
 app = FastAPI(title="SeedVR Studio API", version="0.1.0")
 JOBS: dict[str, dict[str, object]] = {}
@@ -200,6 +221,33 @@ def _active_job_dirs() -> set[Path]:
         return {Path(str(job.get("_job_dir"))) for job in JOBS.values() if job.get("status") in {"queued", "running"} and job.get("_job_dir")}
 
 
+ACTIVE_MARKER = ".studio-active"
+
+
+def _mark_active(job_dir: Path) -> None:
+    """Record which server process works in `job_dir`, so another Studio instance's cleanup leaves it alone."""
+    try:
+        (job_dir / ACTIVE_MARKER).write_text(str(os.getpid()), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _unmark_active(job_dir: Path) -> None:
+    try:
+        (job_dir / ACTIVE_MARKER).unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _in_use_by_live_process(job_dir: Path) -> bool:
+    """True when a still-running Studio process (this one or another) marked the folder as active."""
+    try:
+        pid = int((job_dir / ACTIVE_MARKER).read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        return False
+    return psutil.pid_exists(pid)
+
+
 def _is_undelivered_result(job_dir: Path) -> bool:
     """A finished full render that has no home outside the workspace must survive cleanup."""
     if (job_dir / "delivered.json").exists():
@@ -217,7 +265,7 @@ def cleanup_workspace() -> dict[str, object]:
     for job_dir in sorted(OUTPUTS.glob("js-*")):
         if not job_dir.is_dir():
             continue
-        if job_dir.resolve() in {path.resolve() for path in active} or _is_undelivered_result(job_dir):
+        if job_dir.resolve() in {path.resolve() for path in active} or _in_use_by_live_process(job_dir) or _is_undelivered_result(job_dir):
             kept.append(job_dir.name)
             continue
         try:
@@ -325,6 +373,7 @@ def _render_chunked(job_id: str, source: Path, job_dir: Path, output: Path, sett
 def _render_job(job_id: str, source: Path, job_dir: Path, values: dict[str, object]) -> None:
     begin_render()
     started = time.perf_counter()
+    _mark_active(job_dir)
     try:
         source_info = probe(source)
         crop_policy = str(values.get("crop_policy", "Preserve original aspect ratio"))
@@ -404,11 +453,14 @@ def _render_job(job_id: str, source: Path, job_dir: Path, values: dict[str, obje
             pass
         final_status = "cancelled" if cancellation_requested() else "error"
         _update(job_id, status=final_status, message=str(exc), elapsed_seconds=time.perf_counter() - started, error=str(exc), failure_reason=str(exc), failure_code="fps_required" if isinstance(exc, FrameRateRequiredError) else None, log_file=str(log_path), resumable=_bool(values.get("chunked_render", False)))
+    finally:
+        _unmark_active(job_dir)
 
 
 def _reprocess_job(job_id: str, source_output: Path, values: dict[str, object]) -> None:
     started = time.perf_counter()
     job_dir = source_output.parent
+    _mark_active(job_dir)
     try:
         source_candidates = sorted(path for path in job_dir.glob("source.*") if "restored" not in path.stem and path.is_file())
         if not source_candidates:
@@ -459,6 +511,8 @@ def _reprocess_job(job_id: str, source_output: Path, values: dict[str, object]) 
         except OSError:
             pass
         _update(job_id, status="error", message=str(exc), error=str(exc), failure_reason=str(exc), elapsed_seconds=time.perf_counter() - started, log_file=str(log_path), resumable=False)
+    finally:
+        _unmark_active(job_dir)
 
 
 @app.post("/api/jobs")
