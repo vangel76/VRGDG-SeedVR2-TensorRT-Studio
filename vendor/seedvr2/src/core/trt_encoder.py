@@ -95,6 +95,10 @@ def encode(sample: torch.Tensor) -> torch.Tensor:
     result = torch.zeros((1, 32, latent_frames, raw_h, raw_w), device="cuda", dtype=torch.float32)
     weights = torch.zeros_like(result)
     overlap_latent = overlap // 8
+    # Inputs/accumulators were made on the caller's stream; order both directions so no tile reads unfinished
+    # data and the final division sees the last tile's accumulation.
+    caller_stream = torch.cuda.current_stream()
+    stream.wait_stream(caller_stream)
     with _ENCODE_LOCK, torch.cuda.stream(stream):
         for y in ys:
             for x in xs:
@@ -111,6 +115,7 @@ def encode(sample: torch.Tensor) -> torch.Tensor:
                 window = (wy[:, None] * wx[None, :]).view(1, 1, 1, 64, 64)
                 result[:, :, :, ly:ly + 64, lx:lx + 64] += tile_output.float() * window
                 weights[:, :, :, ly:ly + 64, lx:lx + 64] += window
+    caller_stream.wait_stream(stream)
     encoded = (result / weights.clamp_min(1e-6))[:, :16, :, :latent_h, :latent_w].to(sample.dtype)
     del context, _cached_context
     return encoded

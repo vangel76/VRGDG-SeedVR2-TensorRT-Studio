@@ -94,6 +94,9 @@ def main() -> None:
             raise RuntimeError(f"TensorRT execution failed at tile y={y}, x={x}")
 
     started = time.perf_counter()
+    # Tile inputs come from the default stream; TensorRT runs on its own streams, so wait before the first tile.
+    for stream in streams:
+        stream.wait_stream(torch.cuda.current_stream())
     for y, x, tile_input, tile_output, context, stream in jobs:
         context.set_tensor_address(input_name, tile_input.data_ptr())
         context.set_tensor_address(output_name, tile_output.data_ptr())

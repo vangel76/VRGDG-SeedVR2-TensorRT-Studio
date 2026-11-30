@@ -73,6 +73,9 @@ class PersistentDecoder:
                 tile_output = torch.empty((1, 3, output_frames, out_tile, out_tile), device="cuda", dtype=torch.float16)
                 jobs.append((y, x, tile_input, tile_output))
         started = time.perf_counter()
+        # Tile inputs were built on the default stream (upload, pad, copies) while large memsets may still be
+        # running there; without this wait the first tiles could read unfinished data (gray/garbage tiles).
+        self.stream.wait_stream(torch.cuda.current_stream())
         with torch.cuda.stream(self.stream):
             for y, x, tile_input, tile_output in jobs:
                 self.context.set_tensor_address(self.input_name, tile_input.data_ptr())
