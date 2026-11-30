@@ -24,6 +24,9 @@ TRT_POSTPROCESS = ROOT / "tools" / "postprocess_tensor_video.py"
 TRT_ARTIFACTS = ROOT / "tensorrt_backend" / "artifacts"
 TRT_ENGINE_21F = TRT_ARTIFACTS / "vae_decoder_tile_256_21f.rtxplan"
 TRT_ENGINE_5F = TRT_ARTIFACTS / "vae_decoder_tile_512_5f.rtxplan"
+# Optional 512 px / 21-frame decoder: ~5x fewer tiles than the 256 px engine (faster, fewer seams) but its
+# execution context needs ~12 GB VRAM. Used by the optimized decoder; failures fall back to the 256 px engine.
+TRT_ENGINE_21F_LARGE = TRT_ARTIFACTS / "vae_decoder_tile_512_21f.rtxplan"
 ProgressCallback = Callable[[float, str], None]
 
 
@@ -81,6 +84,16 @@ def _profile_latents(latent_files: list[Path]) -> list[dict[str, Any]]:
             "overlap": overlap,
         })
     return profiles
+
+
+def _large_tile_profiles(profiles: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
+    """Swap 21-frame batches to the 512 px decoder engine when it is installed; None when nothing changes."""
+    if not TRT_ENGINE_21F_LARGE.exists() or TRT_ENGINE_21F_LARGE.stat().st_size <= 1_000_000:
+        return None
+    if not any(profile["engine"] == TRT_ENGINE_21F for profile in profiles):
+        return None
+    return [{**profile, "engine": TRT_ENGINE_21F_LARGE, "tile": 64, "overlap": 16} if profile["engine"] == TRT_ENGINE_21F else profile
+            for profile in profiles]
 
 
 def _stable_decode(
@@ -166,8 +179,10 @@ def decode_postprocess_and_assemble(
 
     if requested in {"optimized", "optimized_fast"}:
         try:
+            optimized_profiles = _large_tile_profiles(profiles) or profiles
+            record["decoder_engine"] = Path(optimized_profiles[0]["engine"]).name
             decoded_files = _optimized_decode(
-                profiles, output.parent / "persistent-decode-manifest.json", child_env, progress_callback
+                optimized_profiles, output.parent / "persistent-decode-manifest.json", child_env, progress_callback
             )
             record["used"] = "optimized-fast" if requested == "optimized_fast" else "optimized"
         except Exception as exc:
@@ -181,6 +196,7 @@ def decode_postprocess_and_assemble(
                 Path(profile["output"]).unlink(missing_ok=True)
             decoded_files = _stable_decode(profiles, child_env, progress_callback)
             record["used"] = "stable-fallback"
+            record["decoder_engine"] = Path(profiles[0]["engine"]).name
     else:
         decoded_files = _stable_decode(profiles, child_env, progress_callback)
         record["used"] = "stable"

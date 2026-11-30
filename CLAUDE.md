@@ -64,7 +64,7 @@ Everything is process-based. The FastAPI server never imports the model; it spaw
 
 ## TensorRT artifacts
 
-`scripts/prepare_tensorrt.py` exports four fixed-shape ONNX graphs via `tools/export_vae_{encoder,decoder}.py` and builds them with `tools/build_tensorrt_engine.py` into `tensorrt_backend/artifacts/`:
+`scripts/prepare_tensorrt.py` exports four required (plus one optional) fixed-shape ONNX graphs via `tools/export_vae_{encoder,decoder}.py` and builds them with `tools/build_tensorrt_engine.py` into `tensorrt_backend/artifacts/`:
 
 | Engine | Shape |
 |---|---|
@@ -72,6 +72,9 @@ Everything is process-based. The FastAPI server never imports the model; it spaw
 | `vae_encoder_21f_tile512` | 512×512, 21 frames |
 | `vae_decoder_tile_512_5f` | 512×512, 2 latent frames |
 | `vae_decoder_tile_256_21f` | 256×256, 6 latent frames |
+| `vae_decoder_tile_512_21f` (optional) | 512×512, 6 latent frames |
+
+The optional 512 px 21-frame decoder (built with a 16 GB workspace, ~12 GB VRAM at runtime) is preferred by the optimized decoder (`tensorrt_pipeline._large_tile_profiles`, tile 64 / overlap 16 latent): ~5x fewer tiles than the 256 px engine (tile 32 / overlap 12), about 25% faster decode and fewer tile seams. If it fails, the stable fallback uses the 256 px engine; explicit "stable" mode always does. `decoder-manifest.json` records `decoder_engine`.
 
 `backend.tensorrt_status` and `scripts/verify_install.py` require all four (each > 1 MB). Engines are GPU- and TensorRT-version-specific and gitignored; a missing or foreign `.rtxplan` means "rerun the installer", not "copy from elsewhere". Model weights live in `models/SEEDVR2/` and are mapped from UI labels by `backend.MODEL_FILES`.
 
