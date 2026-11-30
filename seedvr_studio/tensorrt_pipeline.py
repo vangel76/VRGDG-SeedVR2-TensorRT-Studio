@@ -27,6 +27,8 @@ TRT_ENGINE_5F = TRT_ARTIFACTS / "vae_decoder_tile_512_5f.rtxplan"
 # Optional 512 px / 21-frame decoder: ~5x fewer tiles than the 256 px engine (faster, fewer seams) but its
 # execution context needs ~12 GB VRAM. Used by the optimized decoder; failures fall back to the 256 px engine.
 TRT_ENGINE_21F_LARGE = TRT_ARTIFACTS / "vae_decoder_tile_512_21f.rtxplan"
+# FP8 build of the same 512 px decoder (tools/quantize_vae_decoder_fp8.py): ~30% faster again, ~49 dB vs FP16.
+TRT_ENGINE_21F_FP8 = TRT_ARTIFACTS / "vae_decoder_tile_512_21f_fp8.rtxplan"
 ProgressCallback = Callable[[float, str], None]
 
 
@@ -87,12 +89,12 @@ def _profile_latents(latent_files: list[Path]) -> list[dict[str, Any]]:
 
 
 def _large_tile_profiles(profiles: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
-    """Swap 21-frame batches to the 512 px decoder engine when it is installed; None when nothing changes."""
-    if not TRT_ENGINE_21F_LARGE.exists() or TRT_ENGINE_21F_LARGE.stat().st_size <= 1_000_000:
+    """Swap 21-frame batches to the 512 px decoder (FP8 build first) when installed; None when nothing changes."""
+    large = next((engine for engine in (TRT_ENGINE_21F_FP8, TRT_ENGINE_21F_LARGE)
+                  if engine.exists() and engine.stat().st_size > 1_000_000), None)
+    if large is None or not any(profile["engine"] == TRT_ENGINE_21F for profile in profiles):
         return None
-    if not any(profile["engine"] == TRT_ENGINE_21F for profile in profiles):
-        return None
-    return [{**profile, "engine": TRT_ENGINE_21F_LARGE, "tile": 64, "overlap": 16} if profile["engine"] == TRT_ENGINE_21F else profile
+    return [{**profile, "engine": large, "tile": 64, "overlap": 16} if profile["engine"] == TRT_ENGINE_21F else profile
             for profile in profiles]
 
 

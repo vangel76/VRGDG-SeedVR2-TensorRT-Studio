@@ -1,4 +1,4 @@
-"""Export and build the fixed-shape TensorRT RTX VAE engines (four required, one optional)."""
+"""Export and build the fixed-shape TensorRT RTX VAE engines (four required, two optional)."""
 
 from __future__ import annotations
 
@@ -23,6 +23,8 @@ OPTIONAL_PROFILES = (
     ("decoder 21-frame large tiles", "vae_decoder_tile_512_21f", "export_vae_decoder.py", ("--height", "512", "--width", "512", "--latent-frames", "6", "--legacy-export")),
 )
 WORKSPACE_GB = {"vae_decoder_tile_512_21f": "16"}
+# Optional FP8 variant of the 512 px decoder (~30% faster decode); needs FP8 tensor cores (compute capability 8.9+).
+FP8_SOURCE, FP8_STEM = "vae_decoder_tile_512_21f", "vae_decoder_tile_512_21f_fp8"
 
 
 def run(command: list[str]) -> None:
@@ -39,6 +41,42 @@ def export_with_fallback(exporter: str, arguments: tuple[str, ...], onnx: Path) 
         print("GPU ONNX export failed; retrying this profile on CPU to avoid setup OOM.", flush=True)
         cpu_arguments = (*arguments, "--device", "cpu")
         run([str(PYTHON), str(ROOT / "tools" / exporter), *cpu_arguments, "--output", str(onnx)])
+
+def fp8_supported() -> bool:
+    try:
+        import torch
+        return torch.cuda.is_available() and torch.cuda.get_device_capability(0) >= (8, 9)
+    except Exception:
+        return False
+
+
+def build_fp8_decoder() -> None:
+    """Quantize the 512 px decoder ONNX to FP8 Q/DQ and build it; optional, never fails the install."""
+    engine = ARTIFACTS / f"{FP8_STEM}.rtxplan"
+    if engine.exists() and engine.stat().st_size > 1_000_000:
+        print(f"Skipping decoder 21-frame FP8; engine already exists: {engine.name}")
+        return
+    if not fp8_supported():
+        print("Skipping decoder 21-frame FP8: this GPU has no FP8 tensor cores (needs RTX 40 series or newer).", flush=True)
+        return
+    source = ARTIFACTS / f"{FP8_SOURCE}.onnx"
+    onnx = ARTIFACTS / f"{FP8_STEM}.onnx"
+    print("\nPreparing TensorRT decoder 21-frame FP8 profile (keep this window open)...", flush=True)
+    started = time.perf_counter()
+    try:
+        if not source.exists():
+            _label, _stem, exporter, arguments = OPTIONAL_PROFILES[0]
+            export_with_fallback(exporter, arguments, source)
+        if not onnx.exists():
+            run([str(PYTHON), str(ROOT / "tools" / "quantize_vae_decoder_fp8.py"), str(source), "--output", str(onnx)])
+        run([str(PYTHON), str(ROOT / "tools" / "build_tensorrt_engine.py"), str(onnx), "--output", str(engine), "--workspace-gb", "16"])
+        if not engine.exists():
+            raise RuntimeError(f"TensorRT did not create {engine}")
+    except (subprocess.CalledProcessError, RuntimeError) as exc:
+        print(f"Optional decoder 21-frame FP8 engine skipped ({exc}); the FP16 engines are used instead.", flush=True)
+        return
+    print(f"Completed decoder 21-frame FP8 in {time.perf_counter() - started:.1f}s", flush=True)
+
 
 def main() -> int:
     ARTIFACTS.mkdir(parents=True, exist_ok=True)
@@ -63,6 +101,7 @@ def main() -> int:
             print(f"Optional {label} engine skipped ({exc}); the standard engine is used instead.", flush=True)
             continue
         print(f"Completed {label} in {time.perf_counter() - started:.1f}s", flush=True)
+    build_fp8_decoder()
     print("\nAll TensorRT VAE engines are ready.")
     return 0
 

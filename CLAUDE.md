@@ -64,7 +64,7 @@ Everything is process-based. The FastAPI server never imports the model; it spaw
 
 ## TensorRT artifacts
 
-`scripts/prepare_tensorrt.py` exports four required (plus one optional) fixed-shape ONNX graphs via `tools/export_vae_{encoder,decoder}.py` and builds them with `tools/build_tensorrt_engine.py` into `tensorrt_backend/artifacts/`:
+`scripts/prepare_tensorrt.py` exports four required (plus two optional) fixed-shape ONNX graphs via `tools/export_vae_{encoder,decoder}.py` and builds them with `tools/build_tensorrt_engine.py` into `tensorrt_backend/artifacts/`:
 
 | Engine | Shape |
 |---|---|
@@ -73,8 +73,13 @@ Everything is process-based. The FastAPI server never imports the model; it spaw
 | `vae_decoder_tile_512_5f` | 512×512, 2 latent frames |
 | `vae_decoder_tile_256_21f` | 256×256, 6 latent frames |
 | `vae_decoder_tile_512_21f` (optional) | 512×512, 6 latent frames |
+| `vae_decoder_tile_512_21f_fp8` (optional) | same, FP8 Q/DQ convs |
 
 The optional 512 px 21-frame decoder (built with a 16 GB workspace, ~12 GB VRAM at runtime) is preferred by the optimized decoder (`tensorrt_pipeline._large_tile_profiles`, tile 64 / overlap 16 latent): ~5x fewer tiles than the 256 px engine (tile 32 / overlap 12), about 25% faster decode and fewer tile seams. If it fails, the stable fallback uses the 256 px engine; explicit "stable" mode always does. `decoder-manifest.json` records `decoder_engine`.
+
+The FP8 variant (only built on compute capability 8.9+, i.e. RTX 40/50) is preferred over the FP16 512 px engine: another ~30% faster decode at ~49 dB PSNR against FP16. `tools/quantize_vae_decoder_fp8.py` inserts Q/DQ before 36 of the 38 Convs (conv_in/conv_out stay FP16): activation scales per tensor from `tools/vae_decoder_fp8_amax.json` (PyTorch-hook max calibration on real latents, 4x headroom), weight scales per output channel from the ONNX. Recalibrate that table if the VAE weights change. ModelOpt's ONNX PTQ was tried and runs out of VRAM at 512 px tiles.
+
+The TensorRT tile loops run on their own CUDA stream and must `wait_stream` on the default stream that built the tile inputs (and the encoder's caller must wait back before reading the accumulators); without it the first tile of a batch can read unfinished data and show up as a gray block.
 
 `backend.tensorrt_status` and `scripts/verify_install.py` require all four (each > 1 MB). Engines are GPU- and TensorRT-version-specific and gitignored; a missing or foreign `.rtxplan` means "rerun the installer", not "copy from elsewhere". Model weights live in `models/SEEDVR2/` and are mapped from UI labels by `backend.MODEL_FILES`.
 
