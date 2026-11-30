@@ -11,6 +11,7 @@ import tensorrt_rtx as trt
 ROOT = Path(__file__).resolve().parents[4]
 ARTIFACTS = ROOT / "tensorrt_backend" / "artifacts"
 _ENGINES: dict[int, tuple[object, object, str, str]] = {}
+_STREAM: torch.cuda.Stream | None = None  # TensorRT warns (and adds syncs) when enqueued on the default stream
 
 
 def _engine(frames: int):
@@ -80,13 +81,20 @@ def encode(sample: torch.Tensor) -> torch.Tensor:
     weights = torch.zeros_like(result)
     overlap_latent = overlap // 8
     context = engine.create_execution_context()
-    stream = torch.cuda.current_stream()
+    global _STREAM
+    if _STREAM is None:
+        _STREAM = torch.cuda.Stream()
+    stream = _STREAM
+    caller_stream = torch.cuda.current_stream()
+    # Inputs were prepared on the caller's stream; the accumulation below stays on the caller's stream too,
+    # so only the TensorRT launch is ordered against it in both directions.
     for y in ys:
         for x in xs:
             tile_input = source[:, :, :, y:y + tile, x:x + tile].contiguous()
             tile_output = torch.empty((1, 32, latent_frames, 64, 64), device="cuda", dtype=torch.float16)
             context.set_tensor_address(input_name, tile_input.data_ptr())
             context.set_tensor_address(output_name, tile_output.data_ptr())
+            stream.wait_stream(caller_stream)
             if not context.execute_async_v3(stream.cuda_stream):
                 raise RuntimeError(f"TensorRT VAE encoder failed at tile y={y}, x={x}")
             stream.synchronize()
